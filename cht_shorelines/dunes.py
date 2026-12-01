@@ -26,28 +26,14 @@ from .wave_boundary_conditions import (
 )
 
 _UNSET = object()
-_PARAMETER_NAMES = (
-    "cs",
-    "cstill",
-    "xtill",
-    "perctill",
-    "aoverwash",
-    "dtdune",
-    "duneaw",
-    "rhoa",
-    "d50r",
-    "kw",
-    "k",
-    "segmaw",
-    "maxslope",
-    "csmodel",
-    "runupform",
-    "runupfactor",
-    "uz",
-    "z",
-    "phiwnd0",
-    "swl0",
-)
+
+
+def _runfile_parameter(name: str) -> property:
+    """Expose the runfile setting without keeping a second, stale copy."""
+    return property(
+        lambda dunes: getattr(dunes._variables, name),
+        lambda dunes, value: setattr(dunes._variables, name, value),
+    )
 
 
 class ShorelinesDunes:
@@ -60,13 +46,30 @@ class ShorelinesDunes:
         Attached ShorelineS model instance used for runfile synchronization.
     """
 
+    cs = _runfile_parameter("cs")
+    cstill = _runfile_parameter("cstill")
+    xtill = _runfile_parameter("xtill")
+    perctill = _runfile_parameter("perctill")
+    aoverwash = _runfile_parameter("aoverwash")
+    dtdune = _runfile_parameter("dtdune")
+    duneaw = _runfile_parameter("duneaw")
+    rhoa = _runfile_parameter("rhoa")
+    d50r = _runfile_parameter("d50r")
+    kw = _runfile_parameter("kw")
+    k = _runfile_parameter("k")
+    segmaw = _runfile_parameter("segmaw")
+    maxslope = _runfile_parameter("maxslope")
+    csmodel = _runfile_parameter("csmodel")
+    runupform = _runfile_parameter("runupform")
+    runupfactor = _runfile_parameter("runupfactor")
+    uz = _runfile_parameter("uz")
+    z = _runfile_parameter("z")
+    phiwnd0 = _runfile_parameter("phiwnd0")
+    swl0 = _runfile_parameter("swl0")
+
     def __init__(self, model: ShorelinesModelProtocol | None = None) -> None:
         self.model = model
-        defaults = Variables()
-
-        self.enabled = bool(defaults.dune)
-        for name in _PARAMETER_NAMES:
-            setattr(self, name, getattr(defaults, name))
+        self._variables = Variables() if model is None else model.input.variables
 
         self.wind = None
         self.wind_file = None
@@ -136,6 +139,14 @@ class ShorelinesDunes:
         initial = self.initial_conditions
         return None if initial is None else initial.dune_file
 
+    @property
+    def enabled(self) -> bool:
+        return bool(self._variables.dune)
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._variables.dune = int(bool(value))
+
     def set_enabled(self, enabled: bool = True) -> None:
         """
         Enable or disable dune computations.
@@ -146,8 +157,6 @@ class ShorelinesDunes:
             Whether dune computations should be active in the runfile.
         """
         self.enabled = bool(enabled)
-        if self.model is not None:
-            self.model.input.variables.dune = int(self.enabled)
 
     def set_dunes(
         self,
@@ -231,14 +240,11 @@ class ShorelinesDunes:
             "phiwnd0": phiwnd0,
             "swl0": swl0,
         }
-        variables = self.model.input.variables if self.model is not None else None
         for name, value in updates.items():
             if value is _UNSET:
                 continue
             normalized = normalize_file_name(value) if name == "csmodel" and value else value
             setattr(self, name, normalized)
-            if variables is not None:
-                setattr(variables, name, normalized)
 
     def set_wind_static(
         self,
@@ -443,10 +449,6 @@ class ShorelinesDunes:
         if variables is None:
             return
 
-        self.enabled = bool(getattr(variables, "dune", False))
-        for name in _PARAMETER_NAMES:
-            setattr(self, name, getattr(variables, name))
-
         self._read_wind_source(getattr(variables, "wndfile", ""))
         self._read_water_level_source(getattr(variables, "watfile", ""))
 
@@ -463,10 +465,6 @@ class ShorelinesDunes:
             return
 
         variables = self.model.input.variables
-        variables.dune = int(self.enabled)
-        for name in _PARAMETER_NAMES:
-            setattr(variables, name, getattr(self, name))
-
         if self.wind is not None:
             target = self.root / (self.wind_file or "wind.wnd")
             _write_wind(target, self.wind)

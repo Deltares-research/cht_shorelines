@@ -20,10 +20,15 @@ dependencies = [
     "netCDF4",
     "pyyaml",
     "toml",
-    "cht_utils @ git+https://github.com/deltares-research/cht_utils.git",
 ]
 
 [project.optional-dependencies]
+examples = [
+    "contextily>=1.6",
+    "geopandas",
+    "ipykernel",
+    "shapely",
+]
 test = [
     "pytest>=8",
 ]

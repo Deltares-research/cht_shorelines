@@ -21,10 +21,12 @@ class Variables:
         self.hsbackground = 0
         self.ddeep = 25
         self.dnearshore = 8
+        self.multirefrac = 0
         self.randomseed = -1
         self.randomseedsettings = ""
         self.interpolationmethod = "weighted_distance"  #'alongshore_mapping'
         self.mergeconditions = 0
+        self.maxangledifference = 45
         ## ---------------------simulation tide parameters ------------------------
         self.yestide = 0
         self.tidefile = ""
@@ -42,7 +44,7 @@ class Variables:
         self.ds0 = 100
         self.griddingmethod = 2
         self.d = 10
-        self.phif: list[float] | str = []
+        self.phif: float | list[float] | list[list[float]] | str = []
         self.maxangle = 60
         self.preserveorientation = 0
         ## ------------------- simulation transport parameters --------------------
@@ -58,9 +60,10 @@ class Variables:
         self.bedthick = 0.2
         self.bedwidth = 50
         self.bedgravelperc = 50
+        self.bedmixingfactor: float | None = None
         self.printbed = 0
         self.porosity = 0.4
-        self.tanbeta = 0.03
+        self.tanbeta: float | None = None
         self.tanbetagr = 0.25
         self.tanbetasetup = 1
         self.rhos = 2650
@@ -357,7 +360,12 @@ class ShorelinesInput:
         dict of str to object
             Mapping of runfile keys to current values.
         """
-        return dict(vars(self.variables))
+        values = dict(vars(self.variables))
+        # Absence, unlike MATLAB [], lets ShorelineS choose the formula's default.
+        for key in ("tanbeta", "bedmixingfactor"):
+            if values[key] is None:
+                del values[key]
+        return values
 
     def write(self, file_name: PathLike | None = None) -> None:
         """
@@ -387,7 +395,10 @@ class ShorelinesInput:
         if not path.exists():
             raise FileNotFoundError(path)
 
-        for line in path.read_text(encoding="utf-8").splitlines():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        self.variables.tanbeta = None
+        self.variables.bedmixingfactor = None
+        for line in lines:
             line = line.strip()
             if not line or line.startswith("%") or "=" not in line:
                 continue

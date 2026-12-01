@@ -78,6 +78,11 @@ target/
 # Jupyter Notebook
 .ipynb_checkpoints
 
+# Local model builds (including Sandmotor notebook runs)
+generated_models/
+/examples/Sandmotor_*/
+/Sandmotor_*/
+
 # IPython
 profile_default/
 ipython_config.py

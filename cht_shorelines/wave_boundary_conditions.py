@@ -37,6 +37,7 @@ class ShorelinesWaveBoundaryConditions:
         self.wave_climate = None
         self.wave_climate_file = None
         self.wave_timeseries = {}
+        self.station_climates: dict[str, pd.DataFrame] = {}
         self.spatial_wave_file = None
         self.spatial_wave_points = []
         self.water_levels = None
@@ -71,6 +72,7 @@ class ShorelinesWaveBoundaryConditions:
     ) -> None:
         """Set a wave climate table with columns hs, tp, dir, and optional prob."""
         self.wave_climate = dataframe_from_records(data, ["hs", "tp", "dir"])
+        self.station_climates.clear()
         self.wave_climate_file = normalize_file_name(file_name)
         self.wave_timeseries = {}
         self.spatial_wave_points = []
@@ -85,6 +87,7 @@ class ShorelinesWaveBoundaryConditions:
     ) -> None:
         """Set a single wave time series with columns time, hs, tp, dir."""
         normalized_file_name = normalize_file_name(file_name)
+        self.station_climates.clear()
         self.wave_timeseries = {
             normalized_file_name: dataframe_from_records(data, ["time", "hs", "tp", "dir"])
         }
@@ -131,6 +134,7 @@ class ShorelinesWaveBoundaryConditions:
         """
         self.wave_climate = None
         self.wave_timeseries = {}
+        self.station_climates.clear()
         self.spatial_wave_points = []
         for point in points:
             self.add_timeseries_point(
@@ -144,6 +148,38 @@ class ShorelinesWaveBoundaryConditions:
         self.spatial_wave_file = normalize_file_name(list_file)
         if self.model is not None:
             self.model.input.variables.wvcfile = self.spatial_wave_file
+
+    def import_spatial_climate(self, index_file: PathLike) -> None:
+        """Load a station index and its climate tables for writing inside a new case.
+
+        Paths in the index are relative to the index directory. Destination
+        files use basenames so the new case never depends on the source tree.
+        """
+        path = Path(index_file)
+        points = _read_point_list(path, strict=True)
+        if not points:
+            raise ValueError(f"{path}: expected at least one climate station")
+        climates = {}
+        names = {path.name.casefold()}
+        for point in points:
+            source = path.parent / point["file_name"].replace("\\", "/")
+            if source.name.casefold() in names:
+                raise ValueError(f"{path}: duplicate destination filename {source.name}")
+            data = read_numeric_table(source)
+            if not len(data) or data.shape[1] not in (3, 4) or _is_time_series(data, source):
+                raise ValueError(f"{source}: expected climate columns Hs, Tp, Dir[, Prob]")
+            climates[source.name] = _wave_climate_dataframe(data)
+            point["file_name"] = source.name
+            names.add(source.name.casefold())
+
+        self.wave_timeseries.clear()
+        self.wave_climate = self.wave_climate_file = None
+        self.station_climates = climates
+        self.spatial_wave_points = points
+        self.spatial_wave_file = path.name
+        if self.model is not None:
+            self.model.input.variables.wvcfile = path.name
+            self.model.input.variables.waveclimfile = ""
 
     def set_water_levels(
         self,
@@ -201,6 +237,8 @@ class ShorelinesWaveBoundaryConditions:
 
         for file_name, data in self.wave_timeseries.items():
             self._write_wave_timeseries(self.root / file_name, data)
+        for file_name, data in self.station_climates.items():
+            self._write_wave_climate_data(self.root / file_name, data)
 
         if self.spatial_wave_points:
             list_file = self.spatial_wave_file or self.wave_climate_file or "waves.wvt"
@@ -273,6 +311,7 @@ class ShorelinesWaveBoundaryConditions:
         return len(messages) == 0, messages
 
     def _read_wave_source(self, value: object) -> None:
+        self.station_climates.clear()
         self.wave_climate = None
         self.wave_climate_file = None
         self.wave_timeseries = {}
@@ -295,16 +334,15 @@ class ShorelinesWaveBoundaryConditions:
                 self.wave_climate_file = path.name
             return
         self.spatial_wave_file = path.name
-        for point in _read_point_list(path):
+        for point in _read_point_list(path, strict=True):
             point_path = maybe_path(path.parent, point["file_name"])
             if point_path is None or not point_path.exists():
-                continue
+                raise FileNotFoundError(f"{path}: missing wave station {point['file_name']}")
             data = read_numeric_table(point_path)
-            self.wave_timeseries[point["file_name"]] = (
-                _wave_timeseries_dataframe(data)
-                if _is_time_series(data, point_path)
-                else _wave_climate_dataframe(data)
-            )
+            if _is_time_series(data, point_path):
+                self.wave_timeseries[point["file_name"]] = _wave_timeseries_dataframe(data)
+            else:
+                self.station_climates[point["file_name"]] = _wave_climate_dataframe(data)
             self.spatial_wave_points.append(point)
 
     def _read_water_level_source(self, value: object) -> None:
@@ -445,7 +483,7 @@ def _is_time_series(data: np.ndarray, path: Path) -> bool:
     return bool(data.size) and data[0, 0] > 1000
 
 
-def _read_point_list(path: Path) -> list[BoundaryPoint]:
+def _read_point_list(path: Path, *, strict: bool = False) -> list[BoundaryPoint]:
     points: list[BoundaryPoint] = []
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.split("%", 1)[0].strip()
@@ -453,6 +491,8 @@ def _read_point_list(path: Path) -> list[BoundaryPoint]:
             continue
         parts = line.split()
         if len(parts) < 3:
+            if strict:
+                raise ValueError(f"{path}: expected a station filename and coordinates in {line!r}")
             continue
         try:
             x = float(parts[1])

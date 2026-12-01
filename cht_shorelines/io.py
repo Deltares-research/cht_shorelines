@@ -94,6 +94,8 @@ def _list_repr(value: list[object]) -> str:
             else:
                 rows.append(matlab_repr(item))
         return "{" + "; ".join(rows) + "}"
+    if all(isinstance(row, (list, tuple)) for row in value):
+        return _array_repr(np.asarray(value))
     return "[" + " ".join(matlab_repr(v) for v in value) + "]"
 
 

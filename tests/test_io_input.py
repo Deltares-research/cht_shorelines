@@ -102,3 +102,22 @@ def test_shorelines_input_write_and_read_roundtrip(tmp_path):
     assert reloaded.variables.randomseed == 42
     assert reloaded.variables.xlimits == [0.0, 100.0]
     assert reloaded.variables.structtype == [["Closed", -6000], ["Angleconstant", 300]]
+
+
+@pytest.mark.parametrize("slope", [0.03, 0.05])
+def test_pilarczyk_omitted_and_explicit_parameters(tmp_path, slope):
+    inp = ShorelinesInput(tmp_path, "case.txt")
+    inp.variables.trform = "Pilarczyk"
+    inp.write()
+    implicit = inp.runfile_path.read_text()
+    assert not any(line.startswith(("tanbeta =", "bedmixingfactor =")) for line in implicit.splitlines())
+
+    inp.variables.tanbeta = slope
+    inp.variables.bedmixingfactor = 0.0
+    inp.write("explicit.txt")
+    assert f"tanbeta = {slope}\n" in inp.runfile_path.read_text()
+    assert "bedmixingfactor = 0\n" in inp.runfile_path.read_text()
+    inp.read("case.txt")
+    assert inp.variables.tanbeta is None and inp.variables.bedmixingfactor is None
+    inp.read("explicit.txt")
+    assert inp.variables.tanbeta == slope and inp.variables.bedmixingfactor == 0

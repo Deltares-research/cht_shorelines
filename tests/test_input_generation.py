@@ -56,6 +56,34 @@ def test_minimal_case_writes_runfile_and_attribute_files(tmp_path):
     assert "runShorelineS('case.txt')" in runner.read_text()
 
 
+def test_relocated_case_preserves_files_crs_and_spatial_coast_angles(tmp_path):
+    np = pytest.importorskip("numpy")
+    from cht_shorelines import Shorelines
+
+    original = tmp_path / "original"
+    destination = tmp_path / "new"
+    model = Shorelines(original, crs=28992, runfile="case.txt")
+    coast = np.array([[71385, 450435], [71920, 451495]])
+    model.grid.set_coastline(coast)
+    model.input.variables.phif = [[71385, 450435, 312], [71920, 451495, 300]]
+    model.write()
+    original_input = (original / "case.txt").read_bytes()
+
+    model.path = destination
+    model.input.variables.ds0 = 75
+    model.write()
+    assert (original / "case.txt").read_bytes() == original_input
+    assert "phif = [71385 450435 312; 71920 451495 300]" in (
+        destination / "case.txt"
+    ).read_text()
+
+    reopened = Shorelines(destination, mode="r", runfile="case.txt")
+    assert reopened.crs.to_epsg() == 28992
+    assert reopened.input.variables.ds0 == 75
+    np.testing.assert_array_equal(reopened.grid.coastline, coast)
+    np.testing.assert_array_equal(reopened.input.variables.phif, model.input.variables.phif)
+
+
 def test_spatial_wave_list_and_nourishments(tmp_path):
     pytest.importorskip("numpy")
     pd = pytest.importorskip("pandas")
@@ -108,3 +136,32 @@ def test_spatial_wave_list_and_nourishments(tmp_path):
     runfile = (tmp_path / "spatial.txt").read_text()
     assert "wvcfile = 'waves_list.wvt'" in runfile
     assert "norfile = 'nourish.nor'" in runfile
+
+
+def test_import_station_climates_survives_removal_of_source_tree(tmp_path):
+    import pandas as pd
+    from cht_shorelines import Shorelines
+
+    source = tmp_path / "source"
+    stations = source / "data"
+    stations.mkdir(parents=True)
+    index = source / "stations.wvc"
+    index.write_text("data\\west.wvc 100 200\ndata\\east.wvc 300 400\n")
+    (stations / "west.wvc").write_text("1 6 300 0.25\n2 7 310 0.75\n")
+    model = Shorelines(tmp_path / "case", runfile="case.txt")
+    waves = model.wave_boundary_conditions
+    with pytest.raises(FileNotFoundError, match="east.wvc"):
+        waves.import_spatial_climate(index)
+    assert not waves.spatial_wave_points
+    (stations / "east.wvc").write_text("1.5 8 270 1\n")
+    waves.import_spatial_climate(index)
+    source.rename(tmp_path / "unavailable")
+    model.write()
+    reopened = Shorelines(model.path, mode="r", runfile="case.txt")
+    reopened.path = tmp_path / "second"
+    reopened.write()
+    second = Shorelines(reopened.path, mode="r", runfile="case.txt")
+    assert second.wave_boundary_conditions.spatial_wave_points == waves.spatial_wave_points
+    for name in ("west.wvc", "east.wvc"):
+        pd.testing.assert_frame_equal(second.wave_boundary_conditions.station_climates[name],
+                                      waves.station_climates[name])
