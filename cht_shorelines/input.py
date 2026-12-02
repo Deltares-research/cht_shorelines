@@ -82,9 +82,9 @@ class Variables:
         self.relaxationlength: list[float] | str = []
         self.suppresshighangle = 0
         ## ------------------- simulation time steps & numerical-------------------
-        self.tc = 1
-        self.dt = 0
-        self.dtdune: list[float] | str = []
+        self.tc = 1  # Adaptive timestep fraction; 0 and -1 select fixed stepping.
+        self.dt = 0  # Fixed coastline timestep, in years.
+        self.dtdune: list[float] | str = []  # Optional dune timestep, in years.
         self.reftime = "2020-01-01"
         self.endofsimulation = "2040-01-01"
         self.twopoints = 1

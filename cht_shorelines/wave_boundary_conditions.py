@@ -155,26 +155,44 @@ class ShorelinesWaveBoundaryConditions:
         Paths in the index are relative to the index directory. Destination
         files use basenames so the new case never depends on the source tree.
         """
+        self._import_spatial_wave_data(index_file, timeseries=False)
+
+    def import_spatial_timeseries(self, index_file: PathLike) -> None:
+        """Load a station index and its wave time series into the case."""
+        self._import_spatial_wave_data(index_file, timeseries=True)
+
+    def _import_spatial_wave_data(self, index_file: PathLike, *, timeseries: bool) -> None:
         path = Path(index_file)
         points = _read_point_list(path, strict=True)
         if not points:
-            raise ValueError(f"{path}: expected at least one climate station")
-        climates = {}
-        names = {path.name.casefold()}
+            raise ValueError(f"{path}: expected at least one wave station")
+        tables = {}
+        sources = {path.name.casefold(): path.resolve()}
         for point in points:
             source = path.parent / point["file_name"].replace("\\", "/")
-            if source.name.casefold() in names:
+            destination = source.name.casefold()
+            if destination == path.name.casefold():
                 raise ValueError(f"{path}: duplicate destination filename {source.name}")
+            if destination in sources:
+                if sources[destination] != source.resolve():
+                    raise ValueError(f"{path}: duplicate destination filename {source.name}")
+                point["file_name"] = next(name for name in tables if name.casefold() == destination)
+                continue
             data = read_numeric_table(source)
-            if not len(data) or data.shape[1] not in (3, 4) or _is_time_series(data, source):
-                raise ValueError(f"{source}: expected climate columns Hs, Tp, Dir[, Prob]")
-            climates[source.name] = _wave_climate_dataframe(data)
+            if timeseries:
+                if not len(data) or data.shape[1] != 4 or not _is_time_series(data, source):
+                    raise ValueError(f"{source}: expected time series columns time, Hs, Tp, Dir")
+                tables[source.name] = _wave_timeseries_dataframe(data)
+            else:
+                if not len(data) or data.shape[1] not in (3, 4) or _is_time_series(data, source):
+                    raise ValueError(f"{source}: expected climate columns Hs, Tp, Dir[, Prob]")
+                tables[source.name] = _wave_climate_dataframe(data)
             point["file_name"] = source.name
-            names.add(source.name.casefold())
+            sources[destination] = source.resolve()
 
-        self.wave_timeseries.clear()
+        self.wave_timeseries = tables if timeseries else {}
         self.wave_climate = self.wave_climate_file = None
-        self.station_climates = climates
+        self.station_climates = {} if timeseries else tables
         self.spatial_wave_points = points
         self.spatial_wave_file = path.name
         if self.model is not None:

@@ -165,3 +165,41 @@ def test_import_station_climates_survives_removal_of_source_tree(tmp_path):
     for name in ("west.wvc", "east.wvc"):
         pd.testing.assert_frame_equal(second.wave_boundary_conditions.station_climates[name],
                                       waves.station_climates[name])
+
+
+def test_import_station_timeseries_survives_removal_of_source_tree(tmp_path):
+    import pandas as pd
+    from cht_shorelines import Shorelines
+
+    source = tmp_path / "source"
+    source.mkdir()
+    index = source / "stations.wvt"
+    index.write_text("west.wvt 100 200\neast.wvt 300 400\n")
+    (source / "west.wvt").write_text("202001010000 1 6 300\n202001020000 2 7 310\n")
+    (source / "east.wvt").write_text("202001010000 1.5 8 270\n202001020000 2 8 280\n")
+    model = Shorelines(tmp_path / "case", runfile="case.txt")
+    waves = model.wave_boundary_conditions
+    waves.import_spatial_timeseries(index)
+    source.rename(tmp_path / "unavailable")
+    model.write()
+    reopened = Shorelines(model.path, mode="r", runfile="case.txt")
+    assert reopened.wave_boundary_conditions.spatial_wave_points == waves.spatial_wave_points
+    for name in ("west.wvt", "east.wvt"):
+        pd.testing.assert_frame_equal(reopened.wave_boundary_conditions.wave_timeseries[name],
+                                      waves.wave_timeseries[name])
+
+
+def test_import_wave_stations_can_share_a_climate_file(tmp_path):
+    from cht_shorelines import Shorelines
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "climate.wvc").write_text("1 6 300 1\n")
+    index = source / "stations.wvc"
+    index.write_text("climate.wvc 100 200\nclimate.wvc 300 400\n")
+    model = Shorelines(tmp_path / "case", runfile="case.txt")
+    model.wave_boundary_conditions.import_spatial_climate(index)
+    model.write()
+    reopened = Shorelines(model.path, mode="r", runfile="case.txt")
+    assert len(reopened.wave_boundary_conditions.spatial_wave_points) == 2
+    assert list(reopened.wave_boundary_conditions.station_climates) == ["climate.wvc"]
