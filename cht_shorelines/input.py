@@ -2,11 +2,26 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
 
-from .io import PathLike, normalize_optional_file_name, write_runfile
+from .io import MatlabCellRows, PathLike, normalize_optional_file_name, write_runfile
+from .output import _parse_geometry_literal
+
+_STATIC_WAVE_FIELDS = ("hso", "tper", "phiw0", "spread")
+_RUNUP_LOCATION_FILES = ("watlocfile", "WaveLocfile")
+_OUTPUT_GEOMETRY_FIELDS = ("xyout", "xyprofiles")
+_XY_INPUTS = ("ldbcoastline", "ldbstructures", "ldbpermeable", "ldbrevetments",
+              "ldbchannel", "ldbspit", "ldbflood", "ldbdune", "ldbsedlim",
+              "ldbriverdisch", "ldbmangrove", "phif", "tidefile", "ldbplot", "transect")
+_SOLVER_LOG_HEADER = re.compile(r"%{11}\s+S\s+%+")
+_LOAD_FILE = re.compile(r"load\(\s*'((?:[^']|'')+)'\s*\)")
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_DIVISION = re.compile(rf"{_NUMBER}(?:\s*/\s*{_NUMBER})+")
+_CELL_DELIMITER = re.compile(r"'(?:[^']|'')*'|[\[\]{}(),;]|\s+")
+_CLOSING_BRACKETS = {"[": "]", "{": "}", "(": ")"}
 
 
 class Variables:
@@ -378,7 +393,25 @@ class ShorelinesInput:
         """
         if file_name is not None:
             self.runfile = normalize_optional_file_name(file_name, argument="file_name")
-        write_runfile(self.runfile_path, self.to_dict())
+        values = self.to_dict()
+        norfile = values["norfile"] or values.get("ldbnourish") or values.get("ldbnour")
+        if isinstance(norfile, (str, Path)) and Path(norfile).suffix.lower() == ".nor":
+            values["norfile"] = norfile
+            values.pop("ldbnourish", None)
+            values.pop("ldbnour", None)
+        legacy_wave_file = values.pop("waveclimfile")
+        wave_file = values["wvcfile"] or legacy_wave_file
+        if wave_file:
+            values["wvcfile"] = wave_file
+            for key in _STATIC_WAVE_FIELDS:
+                del values[key]
+        else:
+            del values["wvcfile"]
+        # MATLAB treats the presence of these keys as a request to load a file.
+        for key in _RUNUP_LOCATION_FILES:
+            if not values[key]:
+                del values[key]
+        write_runfile(self.runfile_path, values)
 
     def read(self, file_name: PathLike | None = None) -> None:
         """
@@ -395,21 +428,49 @@ class ShorelinesInput:
         if not path.exists():
             raise FileNotFoundError(path)
 
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = iter(path.read_text(encoding="utf-8").splitlines())
         self.variables.tanbeta = None
         self.variables.bedmixingfactor = None
+        defaults = Variables()
+        known_keys = {key.lower().replace("_", ""): key for key in vars(defaults)}
+        for key in (*_STATIC_WAVE_FIELDS, "wvcfile", "waveclimfile", *_RUNUP_LOCATION_FILES):
+            setattr(self.variables, key, getattr(defaults, key))
+        self.variables.xyout = []
+        self.variables.xyprofiles = []
+        solver_log = False
         for line in lines:
             line = line.strip()
+            if _SOLVER_LOG_HEADER.fullmatch(line):
+                solver_log = True
             if not line or line.startswith("%") or "=" not in line:
                 continue
             key, value = line.split("=", 1)
             key = key.strip()
-            value = value.split("%", 1)[0].strip().rstrip(";")
-            setattr(self.variables, key, _parse_matlab_value(value))
+            key = known_keys.get(key.lower().replace("_", ""), key)
+            value = value.split("%", 1)[0].strip()
+            if (value.startswith("{") or key in (*_OUTPUT_GEOMETRY_FIELDS, *_XY_INPUTS)) and value.endswith("..."):
+                parts = []
+                while value.endswith("..."):
+                    parts.append(value[:-3])
+                    value = next(lines, "").split("%", 1)[0].strip()
+                parts.append(value)
+                # struct2log uses continuations in place of matrix row separators.
+                separator = "; " if solver_log else " "
+                value = separator.join(parts)
+            value = value.rstrip("; \t")
+            if key in _OUTPUT_GEOMETRY_FIELDS:
+                parsed = _parse_geometry_literal(value, key, solver_log=solver_log)
+                setattr(self.variables, key, parsed)
+                continue
+            if key in _XY_INPUTS and (match := _LOAD_FILE.fullmatch(value)):
+                parsed = match[1].replace("''", "'").replace("\\", "/")
+            else:
+                parsed = _parse_matlab_value(value)
+            setattr(self.variables, key, parsed)
 
 
 def _parse_matlab_value(value: str) -> Any:
-    if value in {"[]", "{}"}:
+    if value == "[]":
         return []
     if value.lower() in {"nan", "+nan"}:
         return np.nan
@@ -423,6 +484,13 @@ def _parse_matlab_value(value: str) -> Any:
         return _parse_matrix(value[1:-1])
     if value.startswith("{") and value.endswith("}"):
         return _parse_cell(value[1:-1])
+    if _DIVISION.fullmatch(value):
+        numerator, *denominators = map(float, value.split("/"))
+        for denominator in denominators:
+            if denominator == 0:
+                raise ValueError(f"Division by zero in runfile value {value!r}")
+            numerator /= denominator
+        return numerator
     try:
         return ast.literal_eval(value)
     except (SyntaxError, ValueError):
@@ -437,16 +505,38 @@ def _parse_matrix(value: str) -> list[object] | list[list[object]]:
         return []
     rows = []
     for row in value.split(";"):
-        rows.append([_parse_matlab_value(v) for v in row.split()])
+        rows.append([_parse_matlab_value(v) for v in row.replace(",", " ").split()])
     if len(rows) == 1:
         return rows[0]
     return rows
 
 
-def _parse_cell(value: str) -> list[list[object]]:
-    if not value.strip():
-        return []
-    rows = []
-    for row in value.split(";"):
-        rows.append([_parse_matlab_value(v) for v in row.split()])
+def _parse_cell(value: str) -> MatlabCellRows:
+    rows = MatlabCellRows()
+    row: list[object] = []
+    brackets: list[str] = []
+    start = 0
+    # Quoted strings are single tokens. Only top-level delimiters split cells.
+    for match in _CELL_DELIMITER.finditer(value):
+        token = match[0]
+        if token in _CLOSING_BRACKETS:
+            brackets.append(_CLOSING_BRACKETS[token])
+        elif token in _CLOSING_BRACKETS.values():
+            if not brackets or brackets.pop() != token:
+                raise ValueError(f"Unbalanced brackets in MATLAB cell array: {value!r}")
+        elif not brackets and (token in {",", ";"} or token.isspace()):
+            item = value[start:match.start()].strip()
+            if item:
+                row.append(_parse_matlab_value(item))
+            if token == ";" and row:
+                rows.append(row)
+                row = []
+            start = match.end()
+    if brackets:
+        raise ValueError(f"Unbalanced brackets in MATLAB cell array: {value!r}")
+    item = value[start:].strip()
+    if item:
+        row.append(_parse_matlab_value(item))
+    if row:
+        rows.append(row)
     return rows

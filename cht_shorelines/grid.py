@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
+
 from .io import (
     CoordinateLike,
     NumericTableLike,
@@ -76,12 +78,17 @@ class ShorelinesDomain:
         variables = getattr(self.model.input, "variables", None) if self.model else None
         if variables is None:
             return
-        if getattr(variables, "ldbcoastline", ""):
-            path = self.root / variables.ldbcoastline
+        source = getattr(variables, "ldbcoastline", "")
+        if isinstance(source, str) and source:
+            path = self.root / source
             if path.exists():
                 self.coastline = read_xy(path)
-                self.coastline_file = variables.ldbcoastline
+                self.coastline_file = source
                 return
+        elif _has_data(source):
+            self.coastline = validate_xy_sections(np.atleast_2d(source))
+            self.coastline_file = None
+            return
         if _has_data(getattr(variables, "xmc", "")) and _has_data(
             getattr(variables, "ymc", "")
         ):

@@ -235,19 +235,26 @@ class ShorelinesWaveBoundaryConditions:
         if variables is None:
             return
 
-        self._read_wave_source(getattr(variables, "wvcfile", ""))
+        self._read_wave_source(
+            getattr(variables, "wvcfile", "") or getattr(variables, "waveclimfile", "")
+        )
         self._read_water_level_source(getattr(variables, "watfile", ""))
         self._read_wind_source(getattr(variables, "wndfile", ""))
 
-    def write(self) -> None:
-        """
-        Write configured boundary-condition inputs to disk.
+    def write_wave_files(self) -> None:
+        """Write the active offshore wave tables and their station index.
 
         Notes
         -----
-        When a model is attached, the corresponding runfile variables are updated
-        with the written file names.
+        Write copies of external spatial wave inputs inside the case.
+        For an attached model, update its offshore wave index reference.
         """
+        if self.wave_timeseries and (self.wave_climate is not None or self.station_climates):
+            raise ValueError("Wave input cannot mix climate and time series tables.")
+
+        if self.spatial_wave_points:
+            self._write_spatial_waves()
+            return
         if self.wave_climate is not None:
             self._write_wave_climate(
                 self.root / (self.wave_climate_file or "waves.wvc")
@@ -258,11 +265,52 @@ class ShorelinesWaveBoundaryConditions:
         for file_name, data in self.station_climates.items():
             self._write_wave_climate_data(self.root / file_name, data)
 
-        if self.spatial_wave_points:
-            list_file = self.spatial_wave_file or self.wave_climate_file or "waves.wvt"
-            self._write_spatial_point_list(self.root / list_file, self.spatial_wave_points)
-            if self.model is not None:
-                self.model.input.variables.wvcfile = list_file
+    def _write_spatial_waves(self) -> None:
+        root = self.root.resolve()
+        list_file = self.spatial_wave_file or self.wave_climate_file or "waves.wvt"
+        stations = self.station_climates or self.wave_timeseries
+        paths = {name: Path(name) for name in (list_file, *stations)}
+        local = {name: (root / path).resolve() for name, path in paths.items()
+                 if not path.is_absolute() and ".." not in path.parts}
+        local = {name: path for name, path in local.items() if path.is_relative_to(root)}
+        reserved = set(local.values())
+        destinations = {}
+        for name, source in paths.items():
+            path = local.get(name)
+            if path is None:
+                # Localize outside inputs without overwriting original or unrelated files.
+                path = root / source.name
+                number = 1
+                while path in reserved or path.exists() or path.is_symlink():
+                    path = root / f"{source.stem}_{number}{source.suffix}"
+                    number += 1
+            reserved.add(path)
+            destinations[name] = path.relative_to(root).as_posix()
+
+        list_name = destinations[list_file]
+        if any(point["file_name"] not in stations for point in self.spatial_wave_points):
+            raise ValueError("Assign a wave file to every point before saving.")
+        points = [dict(point, file_name=destinations[point["file_name"]])
+                  for point in self.spatial_wave_points]
+        tables = {destinations[name]: data for name, data in stations.items()}
+        if list_name in tables or len(tables) != len(stations):
+            raise ValueError("Wave station tables and the station index must use distinct paths.")
+        write_table = self._write_wave_climate_data if self.station_climates else self._write_wave_timeseries
+        for name, data in tables.items():
+            write_table(root / name, data)
+        self._write_spatial_point_list(root / list_name, points)
+        self.spatial_wave_file = list_name
+        self.spatial_wave_points = points
+        if self.station_climates:
+            self.station_climates = tables
+        else:
+            self.wave_timeseries = tables
+        if self.model is not None:
+            self.model.input.variables.wvcfile = list_name
+
+    def write(self) -> None:
+        """Write configured wave, water-level, and wind boundary files."""
+        self.write_wave_files()
 
         if self.water_levels is not None:
             self._write_water_levels(
@@ -328,17 +376,22 @@ class ShorelinesWaveBoundaryConditions:
                 messages.append(msg)
         return len(messages) == 0, messages
 
-    def _read_wave_source(self, value: object) -> None:
+    def clear_wave_data(self) -> None:
+        """Clear loaded offshore wave tables and their station index."""
         self.station_climates.clear()
         self.wave_climate = None
         self.wave_climate_file = None
         self.wave_timeseries = {}
         self.spatial_wave_points = []
         self.spatial_wave_file = None
+
+    def _read_wave_source(self, value: object) -> None:
+        self.clear_wave_data()
         if not value:
             return
         path = maybe_path(self.root, value)
-        if path is None or not path.exists():
+        # ShorelineS reads SnapWave NetCDF directly from the runfile reference.
+        if path is None or path.suffix.lower() == ".nc" or not path.exists():
             return
         if _is_numeric_table(path):
             data = read_numeric_table(path)
@@ -351,11 +404,21 @@ class ShorelinesWaveBoundaryConditions:
                 self.wave_climate = _wave_climate_dataframe(data)
                 self.wave_climate_file = path.name
             return
-        self.spatial_wave_file = path.name
+        self.spatial_wave_file = normalize_file_name(value)
+        root = self.root.resolve()
         for point in _read_point_list(path, strict=True):
-            point_path = maybe_path(path.parent, point["file_name"])
-            if point_path is None or not point_path.exists():
+            # The solver uses case-relative paths. Also accept index-relative names.
+            name = point["file_name"].replace("\\", "/")
+            point_path = root / name
+            if not point_path.is_file():
+                point_path = path.parent / name
+            if not point_path.is_file():
                 raise FileNotFoundError(f"{path}: missing wave station {point['file_name']}")
+            point_path = point_path.resolve()
+            point["file_name"] = (
+                point_path.relative_to(root).as_posix() if point_path.is_relative_to(root)
+                else point_path.as_posix()
+            )
             data = read_numeric_table(point_path)
             if _is_time_series(data, point_path):
                 self.wave_timeseries[point["file_name"]] = _wave_timeseries_dataframe(data)
@@ -496,7 +559,7 @@ def _is_numeric_table(path: Path) -> bool:
 
 def _is_time_series(data: np.ndarray, path: Path) -> bool:
     suffix = path.suffix.lower()
-    if suffix in {".wvt", ".wvd", ".wlt", ".wdt"}:
+    if suffix in {".wvt", ".wlt", ".wdt"}:
         return True
     return bool(data.size) and data[0, 0] > 1000
 

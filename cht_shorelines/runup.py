@@ -127,6 +127,9 @@ class ShorelinesRunup:
         if path is None or not path.exists():
             return
         self.wave_file = value
+        if path.suffix.lower() == ".nc":
+            # The solver reads the SnapWave file when it prepares runup forcing.
+            return
         if _is_numeric_table(path):
             data = read_numeric_table(path)
             if data.size == 0:

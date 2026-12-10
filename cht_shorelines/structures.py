@@ -234,6 +234,10 @@ class ShorelinesStructures:
         file_name = getattr(self.model.input.variables, variable_name, "")
         if not file_name:
             return
+        if isinstance(file_name, (list, tuple)):
+            setattr(self, attribute_name, validate_xy_sections(np.atleast_2d(file_name)))
+            setattr(self, file_attribute_name, None)
+            return
         path = self.root / file_name
         if not path.exists():
             return

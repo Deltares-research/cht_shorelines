@@ -57,9 +57,13 @@ class ShorelinesInitialConditions:
         data: NumericTableLike,
         file_name: PathLike = "dunes.dun",
     ) -> None:
-        """Set dune rows: x, y, wberm, dfelev, dcelev, optional cs/cstill/xtill/perctill."""
-        self.dunes = coerce_numeric_table(data, argument="data", min_columns=5)
-        self.dune_file = normalize_file_name(file_name)
+        """Set dune rows and complete optional columns from the runfile defaults."""
+        variables = self.model.input.variables if self.model is not None else None
+        table = coerce_numeric_table(data, argument="data", min_columns=5)
+        table = _dune_table_for_write(table, variables)
+        path = _dune_file_name(file_name)
+        self.dunes = table
+        self.dune_file = path
         if self.model is not None:
             variables = self.model.input.variables
             variables.dune = 1
@@ -192,6 +196,8 @@ class ShorelinesInitialConditions:
         if variables is None:
             return
 
+        self.dunes = None
+        self.dune_file = None
         self._read_numeric("ldbdune", "dunes", "dune_file")
         self._read_numeric("ldbsedlim", "sediment_limiter", "sediment_limiter_file")
         self._read_xy("ldbchannel", "channel", "channel_file")
@@ -200,7 +206,9 @@ class ShorelinesInitialConditions:
         self._read_numeric("ldbriverdisch", "river_discharges", "river_file")
         self._read_numeric("ldbmangrove", "mangroves", "mangrove_file")
 
-        if self.dunes is None and _has_data(getattr(variables, "xdune", "")):
+        if self.dunes is None and all(
+            _has_data(getattr(variables, name, "")) for name in ("xdune", "ydune")
+        ):
             self.dunes = _stack_optional_columns(
                 variables.xdune,
                 variables.ydune,
@@ -226,6 +234,16 @@ class ShorelinesInitialConditions:
         if self.flood_delta is None and _has_data(getattr(variables, "xfloodpol", "")):
             self.flood_delta = xy_columns_to_sections(variables.xfloodpol, variables.yfloodpol)
 
+    def write_dune_file(self) -> None:
+        """Write the configured dune table and update its runfile reference."""
+        if self.dunes is not None and self.dune_file:
+            variables = self.model.input.variables if self.model is not None else None
+            data = _dune_table_for_write(self.dunes, variables)
+            self.dune_file = _dune_file_name(self.dune_file)
+            write_numeric_table(self.root / self.dune_file, data, fmt="{:.15g}")
+            if self.model is not None:
+                variables.ldbdune = self.dune_file
+
     def write(self) -> None:
         """
         Write configured initial-condition inputs to disk.
@@ -235,11 +253,7 @@ class ShorelinesInitialConditions:
         When a model is attached, the corresponding runfile variables are updated
         with the written file names.
         """
-        if self.dunes is not None:
-            file_name = self.dune_file or "dunes.dun"
-            write_numeric_table(self.root / file_name, self.dunes)
-            if self.model is not None:
-                self.model.input.variables.ldbdune = file_name
+        self.write_dune_file()
 
         if self.sediment_limiter is not None:
             file_name = self.sediment_limiter_file or "sediment_limiter.ldb"
@@ -286,6 +300,10 @@ class ShorelinesInitialConditions:
         file_name = getattr(self.model.input.variables, variable_name, "")
         if not file_name:
             return
+        if isinstance(file_name, (list, tuple)):
+            setattr(self, attribute_name, np.atleast_2d(np.asarray(file_name, dtype=float)))
+            setattr(self, file_attribute_name, None)
+            return
         path = self.root / file_name
         if not path.exists():
             return
@@ -301,11 +319,56 @@ class ShorelinesInitialConditions:
         file_name = getattr(self.model.input.variables, variable_name, "")
         if not file_name:
             return
+        if isinstance(file_name, (list, tuple)):
+            setattr(self, attribute_name, validate_xy_sections(np.atleast_2d(file_name)))
+            setattr(self, file_attribute_name, None)
+            return
         path = self.root / file_name
         if not path.exists():
             return
         setattr(self, attribute_name, read_xy(path))
         setattr(self, file_attribute_name, file_name)
+
+
+def _dune_file_name(file_name: PathLike) -> str:
+    path = Path(normalize_file_name(file_name))
+    return str(path if path.suffix.lower() == ".dun" else path.with_suffix(".dun"))
+
+
+def _dune_table_for_write(data: np.ndarray, variables: object | None) -> np.ndarray:
+    if data.shape[1] < 5 or data.shape[1] > 9:
+        raise ValueError("A dune table must have 5 to 9 columns.")
+    if not np.all(np.isfinite(data[:, :5])):
+        raise ValueError("Dune coordinates, berm width, and elevations must be finite.")
+
+    optional_fields = ("cs", "cstill", "xtill", "perctill")
+    optional = np.full((len(data), len(optional_fields)), np.nan)
+    optional[:, :data.shape[1] - 5] = data[:, 5:]
+    if not np.all(np.isnan(optional[:, 1:])):
+        count = 4
+    elif not np.all(np.isnan(optional[:, 0])):
+        count = 1
+    else:
+        return data[:, :5]
+
+    defaults = {"cs": 5e-4, "cstill": 5e-6, "xtill": [], "perctill": 80}
+    for index, field in enumerate(optional_fields[:count]):
+        missing = np.isnan(optional[:, index])
+        if missing.any():
+            default = np.asarray(
+                getattr(variables, field, defaults[field]), dtype=float
+            ).squeeze()
+            if default.size == 1:
+                optional[missing, index] = default.item()
+            elif default.ndim == 1 and len(default) == len(data):
+                optional[missing, index] = default[missing]
+            else:
+                raise ValueError(
+                    f"Specify {field} for each dune point or supply a runfile default."
+                )
+        if not np.all(np.isfinite(optional[:, index])):
+            raise ValueError(f"Dune {field} values must be finite.")
+    return np.column_stack((data[:, :5], optional[:, :count]))
 
 
 def _stack_optional_columns(*columns: object) -> np.ndarray:

@@ -13,7 +13,7 @@ def test_matlab_repr_scalars_vectors_matrices_and_cells():
     assert matlab_repr([1, 2.5, np.nan]) == "[1 2.5 NaN]"
     assert matlab_repr(np.array([[1, 2], [3, 4]])) == "[1 2; 3 4]"
     assert matlab_repr([["Closed", -6000], ["Angleconstant", 300]]) == (
-        "{'Closed' -6000; 'Angleconstant' 300}"
+        "{'Closed', -6000; 'Angleconstant', 300}"
     )
 
 
@@ -136,6 +136,7 @@ def test_spatial_wave_list_and_nourishments(tmp_path):
     runfile = (tmp_path / "spatial.txt").read_text()
     assert "wvcfile = 'waves_list.wvt'" in runfile
     assert "norfile = 'nourish.nor'" in runfile
+    assert "ldbnourish =" not in runfile
 
 
 def test_import_station_climates_survives_removal_of_source_tree(tmp_path):

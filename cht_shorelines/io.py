@@ -34,6 +34,14 @@ class ShorelinesModelProtocol(Protocol):
     input: Any
 
 
+class MatlabCell(tuple):
+    """Represent a MATLAB cell vector whose entries can be numeric matrices."""
+
+
+class MatlabCellRows(list):
+    """Represent MATLAB cell rows, including cells with no string entries."""
+
+
 def matlab_repr(value: Any) -> str:
     """Return a MATLAB expression that ``readkeys.m`` can evaluate."""
     if value is None:
@@ -59,6 +67,10 @@ def matlab_repr(value: Any) -> str:
         return matlab_repr(value.to_numpy())
     if isinstance(value, np.ndarray):
         return _array_repr(value)
+    if isinstance(value, MatlabCell):
+        return _cell_repr((item,) for item in value)
+    if isinstance(value, MatlabCellRows):
+        return _cell_repr(value)
     if isinstance(value, tuple):
         value = list(value)
     if isinstance(value, list):
@@ -87,16 +99,14 @@ def _list_repr(value: list[object]) -> str:
     if not value:
         return "[]"
     if any(_is_cell_like(v) for v in value):
-        rows = []
-        for item in value:
-            if isinstance(item, (list, tuple)):
-                rows.append(" ".join(matlab_repr(v) for v in item))
-            else:
-                rows.append(matlab_repr(item))
-        return "{" + "; ".join(rows) + "}"
+        return _cell_repr(item if isinstance(item, (list, tuple)) else (item,) for item in value)
     if all(isinstance(row, (list, tuple)) for row in value):
         return _array_repr(np.asarray(value))
     return "[" + " ".join(matlab_repr(v) for v in value) + "]"
+
+
+def _cell_repr(rows: Iterable[Iterable[object]]) -> str:
+    return "{" + "; ".join(", ".join(matlab_repr(item) for item in row) for row in rows) + "}"
 
 
 def _is_cell_like(value: object) -> bool:
@@ -139,14 +149,18 @@ def write_xy(path: Path, coordinates: CoordinateLike) -> None:
 
 
 def read_numeric_table(path: Path | str) -> np.ndarray:
-    """Read a whitespace-separated numeric table, skipping ``%`` comments."""
+    """Read a whitespace- or comma-separated numeric table, skipping ``%`` comments."""
     path = Path(path)
     rows = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw_line.split("%", 1)[0].strip()
         if not line:
             continue
-        rows.append([float(value) for value in line.split()])
+        fields = line.split(",") if "," in line else line.split()
+        try:
+            rows.append([float(value) for value in fields])
+        except ValueError as exc:
+            raise ValueError(f"{path}:{line_number}: {exc}") from exc
     if not rows:
         return np.empty((0, 0), dtype=float)
     width = max(len(row) for row in rows)
