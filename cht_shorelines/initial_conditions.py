@@ -200,7 +200,17 @@ class ShorelinesInitialConditions:
         self.dune_file = None
         self._read_numeric("ldbdune", "dunes", "dune_file")
         self._read_numeric("ldbsedlim", "sediment_limiter", "sediment_limiter_file")
-        self._read_xy("ldbchannel", "channel", "channel_file")
+        self.channel = self.channel_file = None
+        channel_reference = getattr(variables, "ldbchannel", "")
+        if str(channel_reference).lower() not in ("manual", "interactive"):
+            if _has_data(getattr(variables, "xrmc", "")):
+                # Inline axes are already in the solver's offset coordinate system.
+                offset = getattr(variables, "xyoffset", None)
+                self.channel = xy_columns_to_sections(variables.xrmc, variables.yrmc)
+                if _has_data(offset):
+                    self.channel += np.asarray(offset, dtype=float).reshape(2)
+            else:
+                self._read_xy("ldbchannel", "channel", "channel_file")
         self._read_xy("ldbspit", "spit_polygon", "spit_file")
         self._read_xy("ldbflood", "flood_delta", "flood_delta_file")
         self._read_numeric("ldbriverdisch", "river_discharges", "river_file")
@@ -225,9 +235,6 @@ class ShorelinesInitialConditions:
             data = xy_columns_to_sections(variables.xsedlim, variables.ysedlim)
             self.sediment_limiter = _append_width_column(data, getattr(variables, "widthsedlim", []))
 
-        if self.channel is None and _has_data(getattr(variables, "xrmc", "")):
-            self.channel = xy_columns_to_sections(variables.xrmc, variables.yrmc)
-
         if self.spit_polygon is None and _has_data(getattr(variables, "xspitpol", "")):
             self.spit_polygon = xy_columns_to_sections(variables.xspitpol, variables.yspitpol)
 
@@ -243,6 +250,17 @@ class ShorelinesInitialConditions:
             write_numeric_table(self.root / self.dune_file, data, fmt="{:.15g}")
             if self.model is not None:
                 variables.ldbdune = self.dune_file
+
+    def write_channel_file(self) -> None:
+        """Write the channel axes and register their file instead of inline coordinates."""
+        if self.channel is not None:
+            file_name = self.channel_file or "channel.ldb"
+            write_xy(self.root / file_name, self.channel)
+            if self.model is not None:
+                variables = self.model.input.variables
+                variables.ldbchannel = file_name
+                variables.xrmc = []
+                variables.yrmc = []
 
     def write(self) -> None:
         """
@@ -261,11 +279,7 @@ class ShorelinesInitialConditions:
             if self.model is not None:
                 self.model.input.variables.ldbsedlim = file_name
 
-        if self.channel is not None:
-            file_name = self.channel_file or "channel.ldb"
-            write_xy(self.root / file_name, self.channel)
-            if self.model is not None:
-                self.model.input.variables.ldbchannel = file_name
+        self.write_channel_file()
 
         if self.spit_polygon is not None:
             file_name = self.spit_file or "spit.ldb"
